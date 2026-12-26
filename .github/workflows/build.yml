@@ -186,6 +186,7 @@ jobs:
           TAG="build-${{ github.run_number }}"
           ZIP=$(ls out_zip/reVeniR-*.zip | head -n 1)
           gh release create "$TAG" "$ZIP" \
+            --repo "${{ github.repository }}" \
             --title "cepheus A16 KSUN+SUSFS + Monitor + RTL8188EUS (#${{ github.run_number }})" \
             --notes "Built from b3zib3zi/revenir_kernel_xiaomi_cepheus (revenir-1.2-a16-susfs-2.4.0) with:
           - CONFIG_FEATURE_MONITOR_MODE_SUPPORT := y (qcacld-3.0 / wlan0)
