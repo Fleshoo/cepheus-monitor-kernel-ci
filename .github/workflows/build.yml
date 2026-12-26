@@ -1,0 +1,195 @@
+name: Build cepheus Monitor + TL-WN722N v2 Kernel
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 lld-19 llvm-19 \
+            flex bison bc libssl-dev libelf-dev zip unzip curl git \
+            binutils-aarch64-linux-gnu gcc-arm-linux-gnueabi \
+            python3 cpio xz-utils lz4 zstd build-essential
+
+      - name: Checkout reVeniR kernel (A16 + OpenELA 4.14.357 + KSUN + SUSFS)
+        run: |
+          git clone --depth=1 \
+            -b revenir-1.2-a16-susfs-2.4.0 \
+            https://github.com/b3zib3zi/revenir_kernel_xiaomi_cepheus.git \
+            kernel
+
+      - name: Integrate aircrack-ng rtl8188eus (TL-WN722N v2 / v3)
+        run: |
+          git clone --depth=1 -b v5.3.9 \
+            https://github.com/aircrack-ng/rtl8188eus.git \
+            kernel/drivers/net/wireless/realtek/rtl8188eus
+
+          # Wire into realtek Kconfig & Makefile
+          sed -i '/rtl8xxxu\/Kconfig/a source "drivers/net/wireless/realtek/rtl8188eus/Kconfig"' \
+            kernel/drivers/net/wireless/realtek/Kconfig
+          printf '\nobj-$(CONFIG_RTL8188EU)\t+= rtl8188eus/\n' \
+            >> kernel/drivers/net/wireless/realtek/Makefile
+
+          # Adapt rtl8188eus Makefile for in-tree ARM64 Clang 19 built-in build
+          python3 - << 'PYEOF'
+          from pathlib import Path
+          p = Path("kernel/drivers/net/wireless/realtek/rtl8188eus/Makefile")
+          s = p.read_text()
+
+          # Remove -fno-pie (breaks kernel/LTO linking) and relax Clang 19 warnings
+          s = s.replace("EXTRA_CFLAGS += $(USER_EXTRA_CFLAGS) -fno-pie",
+                        "EXTRA_CFLAGS += $(USER_EXTRA_CFLAGS)")
+          s = s.replace("CONFIG_PLATFORM_I386_PC = y",
+                        "CONFIG_PLATFORM_I386_PC = n")
+          s = s.replace("CONFIG_WIFI_MONITOR = n",
+                        "CONFIG_WIFI_MONITOR = y")
+          s = s.replace("CONFIG_POWER_SAVING = y",
+                        "CONFIG_POWER_SAVING = n")
+          s = s.replace("CONFIG_RTW_DEBUG = y",
+                        "CONFIG_RTW_DEBUG = n")
+          s = s.replace("CONFIG_LOAD_PHY_PARA_FROM_FILE = y",
+                        "CONFIG_LOAD_PHY_PARA_FROM_FILE = n")
+          s = s.replace("CONFIG_EFUSE_CONFIG_FILE = y",
+                        "CONFIG_EFUSE_CONFIG_FILE = n")
+
+          extra = (
+              "\n# Android ARM64 in-tree Clang 19 flags\n"
+              "EXTRA_CFLAGS += -DCONFIG_LITTLE_ENDIAN\n"
+              "EXTRA_CFLAGS += -DCONFIG_IOCTL_CFG80211\n"
+              "EXTRA_CFLAGS += -DRTW_USE_CFG80211_STA_EVENT\n"
+              "EXTRA_CFLAGS += -Wno-error\n"
+              "EXTRA_CFLAGS += -Wno-implicit-fallthrough\n"
+              "EXTRA_CFLAGS += -Wno-missing-prototypes\n"
+              "EXTRA_CFLAGS += -Wno-strict-prototypes\n"
+              "EXTRA_CFLAGS += -Wno-gnu-variable-sized-type-not-at-end\n"
+              "EXTRA_CFLAGS += -Wno-deprecated-non-prototype\n"
+              "EXTRA_CFLAGS += -Wno-frame-larger-than\n"
+              "EXTRA_CFLAGS += -Wno-unused-but-set-variable\n"
+              "EXTRA_CFLAGS += -Wno-incompatible-pointer-types\n"
+              "EXTRA_CFLAGS += -Wno-int-conversion\n"
+              "EXTRA_CFLAGS += -Wno-array-bounds\n"
+              "EXTRA_CFLAGS += -Wno-format\n"
+              "EXTRA_CFLAGS += -Wno-misleading-indentation\n"
+              "EXTRA_CFLAGS += -Wno-return-type\n"
+              "EXTRA_CFLAGS += -Wno-parentheses-equality\n"
+              "EXTRA_CFLAGS += -Wno-tautological-compare\n"
+              "EXTRA_CFLAGS += -Wno-pointer-bool-conversion\n"
+          )
+
+          marker = "ifneq ($(KERNELRELEASE),)"
+          assert marker in s, "KERNELRELEASE marker not found"
+          s = s.replace(marker, extra + "\n" + marker, 1)
+
+          # Ensure clean built-in path without overriding CONFIG_RTL8188EU=m
+          s = s.replace("export CONFIG_RTL8188EU = m", "# export CONFIG_RTL8188EU = m")
+          p.write_text(s)
+          print("Patched rtl8188eus/Makefile successfully")
+          PYEOF
+
+      - name: Enable qcacld-3.0 monitor mode & kernel defconfig options
+        run: |
+          # 1. Built-in wlan0 (WCN3990 / qcacld-3.0) monitor mode support
+          sed -i 's/^CONFIG_FEATURE_MONITOR_MODE_SUPPORT := n$/CONFIG_FEATURE_MONITOR_MODE_SUPPORT := y/' \
+            kernel/drivers/staging/qcacld-3.0/configs/default_defconfig
+          grep -n 'CONFIG_FEATURE_MONITOR_MODE_SUPPORT' \
+            kernel/drivers/staging/qcacld-3.0/configs/default_defconfig
+
+          # 2. External USB Wi-Fi (TL-WN722N v2 / RTL8188EUS) + mac80211 + WEXT
+          cat << 'EOF' >> kernel/arch/arm64/configs/cepheus_defconfig
+
+          # === Wi-Fi Monitor & External Adapter (TL-WN722N v2 / RTL8188EUS) ===
+          CONFIG_CFG80211_WEXT=y
+          CONFIG_MAC80211=y
+          CONFIG_MAC80211_MESH=y
+          CONFIG_WLAN_VENDOR_REALTEK=y
+          CONFIG_RTL8188EU=y
+          CONFIG_NL80211_TESTMODE=y
+          CONFIG_USB_NET_DRIVERS=y
+          CONFIG_USB_USBNET=y
+          EOF
+
+      - name: Prepare AnyKernel3 template for cepheus
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git anykernel
+          cat << 'EOF' > anykernel/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          ## osm0sis @ xda-developers
+          properties() { '
+          kernel.string=reVeniR 1.2.1 + Monitor + RTL8188EUS (TL-WN722N v2) for cepheus
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=cepheus
+          device.name2=MI 9
+          device.name3=Mi 9
+          supported.versions=14-16
+          supported.patchlevels=
+          '; }
+
+          block=/dev/block/bootdevice/by-name/boot;
+          is_slot_device=0;
+          ramdisk_compression=auto;
+          patch_vbmeta_flag=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+          write_boot;
+          EOF
+          chmod +x anykernel/anykernel.sh
+
+      - name: Build kernel with reVeniR build.sh
+        env:
+          ANYKERNEL_DIR: ${{ github.workspace }}/anykernel
+          ZIP_DIR: ${{ github.workspace }}/out_zip
+          LLVM_BIN: /usr/lib/llvm-19/bin
+          BUILD_DATE: "20261226"
+        run: |
+          mkdir -p "$ZIP_DIR"
+          cd kernel
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Verify config flags inside built kernel
+        run: |
+          echo "=== Key built .config entries ==="
+          grep -E '^(CONFIG_MAC80211|CONFIG_CFG80211_WEXT|CONFIG_WLAN_VENDOR_REALTEK|CONFIG_RTL8188EU|CONFIG_QCA_CLD_WLAN|CONFIG_KSU|CONFIG_KSU_SUSFS)=' kernel/out/.config || true
+          echo "=== Built zips ==="
+          ls -lh out_zip/
+          cp out_zip/*.zip out_zip/cepheus-A16-KSUN-SUSFS-Monitor-RTL8188EUS.zip || true
+          ls -lh out_zip/
+
+      - name: Upload AnyKernel3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cepheus-A16-Monitor-RTL8188EUS-AnyKernel3
+          path: out_zip/*.zip
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          ZIP=$(ls out_zip/reVeniR-*.zip | head -n 1)
+          gh release create "$TAG" "$ZIP" \
+            --title "cepheus A16 KSUN+SUSFS + Monitor + RTL8188EUS (#${{ github.run_number }})" \
+            --notes "Built from b3zib3zi/revenir_kernel_xiaomi_cepheus (revenir-1.2-a16-susfs-2.4.0) with:
+          - CONFIG_FEATURE_MONITOR_MODE_SUPPORT := y (qcacld-3.0 / wlan0)
+          - CONFIG_MAC80211=y + CONFIG_CFG80211_WEXT=y
+          - aircrack-ng/rtl8188eus (v5.3.9) built-in (CONFIG_RTL8188EU=y) for TP-Link TL-WN722N v2/v3"
