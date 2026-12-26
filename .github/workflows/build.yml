@@ -132,21 +132,21 @@ jobs:
           do.cleanup=1
           do.cleanuponabort=0
           device.name1=cepheus
-          device.name2=MI 9
-          device.name3=Mi 9
-          supported.versions=14-16
+          device.name2=MI9
+          device.name3=Mi_9
+          supported.versions=
           supported.patchlevels=
           '; }
 
-          block=/dev/block/bootdevice/by-name/boot;
-          is_slot_device=0;
-          ramdisk_compression=auto;
-          patch_vbmeta_flag=auto;
+          BLOCK=/dev/block/bootdevice/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
 
           . tools/ak3-core.sh;
 
-          dump_boot;
-          write_boot;
+          split_boot;
+          flash_boot;
           EOF
           chmod +x anykernel/anykernel.sh
 
