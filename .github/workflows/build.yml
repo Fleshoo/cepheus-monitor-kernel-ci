@@ -61,8 +61,6 @@ jobs:
                         "CONFIG_RTW_DEBUG = n")
           s = s.replace("CONFIG_LOAD_PHY_PARA_FROM_FILE = y",
                         "CONFIG_LOAD_PHY_PARA_FROM_FILE = n")
-          s = s.replace("CONFIG_EFUSE_CONFIG_FILE = y",
-                        "CONFIG_EFUSE_CONFIG_FILE = n")
 
           extra = (
               "\n# Android ARM64 in-tree Clang 19 flags\n"
